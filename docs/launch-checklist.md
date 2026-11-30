@@ -56,8 +56,8 @@ environment (`vercel env ls production`).
 > status has already moved `not_started` → **`failed`** (2026-12-01),
 > because the records were never added at the registrar: all four read
 > `failed`, and DNS-over-HTTPS returns **NXDOMAIN** for each of the four
-> names. Adding the records is therefore not enough on its own — the
-> domain must also be re-checked (see below).
+> names. So the domain has to be re-checked after the paste, and it has
+> to reach `verified` before `RESEND_FROM` is flipped (see below).
 >
 > | Type | Name | Value |
 > |---|---|---|
