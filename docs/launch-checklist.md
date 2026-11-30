@@ -42,18 +42,22 @@ environment (`vercel env ls production`).
 > `RESEND_FROM` makes `deliverEmail` refuse to send at all, and the
 > gift-link email a buyer pays for never arrives.
 >
-> **Current state (2026-11-25).** `lovebyte.app` IS registered — RDAP
+> **Current state (2026-12-01).** `lovebyte.app` IS registered — RDAP
 > handle `E18DC6037-APP`, registrar GoDaddy, registered 2026-10-07,
 > delegated to `ns71/ns72.domaincontrol.com`, apex A → GoDaddy's parking
-> IPs. It has **no MX and no TXT**, and whether the team controls the
-> GoDaddy account is still unconfirmed. (`lovorithm.app` still does not
+> IPs (so `https://lovebyte.app/` serves a GoDaddy parking lander, not
+> this site). It has **no MX and no TXT**, and whether the team controls
+> the GoDaddy account is still unconfirmed. (`lovorithm.app` still does not
 > exist — RDAP 404.)
 >
 > The domain was added to Resend on 2026-11-25 (domain id
-> `f11186cb-c3f6-404d-88bd-eade58836d60`, status `not_started`) with a
-> sending subdomain of `outbound`, so the four records below are all
-> needed. Add them at the registrar and Resend verifies the domain on
-> its own — no further API call is required.
+> `f11186cb-c3f6-404d-88bd-eade58836d60`) with a sending subdomain of
+> `outbound`, so the four records below are all needed. The domain's
+> status has already moved `not_started` → **`failed`** (2026-12-01),
+> because the records were never added at the registrar: all four read
+> `failed`, and DNS-over-HTTPS returns **NXDOMAIN** for each of the four
+> names. Adding the records is therefore not enough on its own — the
+> domain must also be re-checked (see below).
 >
 > | Type | Name | Value |
 > |---|---|---|
@@ -66,12 +70,48 @@ environment (`vercel env ls production`).
 > production env and redeploy. Until then the readiness gate reports
 > `gap:resend-domain-unverified` — see the OOP-8355 note under §1.1.
 >
+> **Re-check the domain yourself — do NOT wait for Resend to notice.**
+> The domain reached `failed` on 2026-12-01 and stayed there: the
+> records were never added, so every one of them read `failed`. An
+> explicit verify call is the way to ask Resend to look again, and it
+> works — it moved the domain from `failed` straight back to `pending`
+> (records `pending`, waiting on DNS). After the human adds the four
+> records, POST it:
+>
+> ```sh
+> curl -s -X POST -H "Authorization: Bearer $RESEND_API_KEY" \
+>   https://api.resend.com/domains/f11186cb-c3f6-404d-88bd-eade58836d60/verify
+> ```
+>
+> It returns `{"object":"domain","id":"…"}`; poll
+> `GET /domains/{id}` until `status` is `verified`. Only then flip
+> `RESEND_FROM` — flipping it while the domain is unverified just
+> trades one 403 for another.
+>
 > **Do not use `dig` to check this.** It is broken in the agent sandbox
 > (it returns nothing even for `google.com`), which is how this section
 > came to say `lovebyte.app` had no NS records. Query DNS-over-HTTPS
 > instead — `https://dns.google/resolve?name=lovebyte.app&type=NS` or
 > `https://cloudflare-dns.com/dns-query?name=lovebyte.app&type=NS` with
 > `accept: application/dns-json`.
+>
+> To confirm the four records actually landed (the four names, not the
+> apex — the apex has no MX/TXT by design):
+>
+> ```sh
+> check() {
+>   curl -s -H "accept: application/dns-json" \
+>     "https://dns.google/resolve?name=$1&type=$2" \
+>   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(sys.argv[1], sys.argv[2], "dns-status", d.get("Status"), "answers", len(d.get("Answer") or []))' "$1" "$2"
+> }
+> check resend._domainkey.lovebyte.app TXT
+> check outbound.lovebyte.app MX
+> check outbound.lovebyte.app TXT
+> check routbound.lovebyte.app CNAME
+> ```
+>
+> DNS `Status` 3 is NXDOMAIN — the record is still missing. Status 0
+> with at least one answer means it is published.
 
 ### 1.0 — Applying the four values (the handoff route)
 
