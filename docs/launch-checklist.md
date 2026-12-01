@@ -42,7 +42,7 @@ environment (`vercel env ls production`).
 > `RESEND_FROM` makes `deliverEmail` refuse to send at all, and the
 > gift-link email a buyer pays for never arrives.
 >
-> **Current state (2026-12-01).** `lovebyte.app` IS registered — RDAP
+> **Current state (2026-12-02).** `lovebyte.app` IS registered — RDAP
 > handle `E18DC6037-APP`, registrar GoDaddy, registered 2026-10-07,
 > delegated to `ns71/ns72.domaincontrol.com`, apex A → GoDaddy's parking
 > IPs (so `https://lovebyte.app/` serves a GoDaddy parking lander, not
@@ -52,12 +52,12 @@ environment (`vercel env ls production`).
 >
 > The domain was added to Resend on 2026-11-25 (domain id
 > `f11186cb-c3f6-404d-88bd-eade58836d60`) with a sending subdomain of
-> `outbound`, so the four records below are all needed. The domain's
-> status has already moved `not_started` → **`failed`** (2026-12-01),
-> because the records were never added at the registrar: all four read
-> `failed`, and DNS-over-HTTPS returns **NXDOMAIN** for each of the four
-> names. So the domain has to be re-checked after the paste, and it has
-> to reach `verified` before `RESEND_FROM` is flipped (see below).
+> `outbound`, so the four records below are all needed. The records
+> were never added at the registrar: DNS-over-HTTPS returns **NXDOMAIN**
+> for each of the four names, and each record's Resend status reads
+> `failed` (or `pending` right after a verify call — see below). So the
+> domain has to be re-checked after the paste, and it has to reach
+> `verified` before `RESEND_FROM` is flipped (see below).
 >
 > | Type | Name | Value |
 > |---|---|---|
@@ -71,12 +71,22 @@ environment (`vercel env ls production`).
 > `gap:resend-domain-unverified` — see the OOP-8355 note under §1.1.
 >
 > **Re-check the domain yourself — do NOT wait for Resend to notice.**
-> The domain reached `failed` on 2026-12-01 and stayed there: the
-> records were never added, so every one of them read `failed`. An
+> The domain reached `failed` on 2026-12-01: the records were never
+> added at the registrar, so every one of them read `failed`. An
 > explicit verify call is the way to ask Resend to look again, and it
 > works — it moved the domain from `failed` straight back to `pending`
-> (records `pending`, waiting on DNS). After the human adds the four
-> records, POST it:
+> (records `pending`, waiting on DNS) on 2026-12-01.
+>
+> **`pending` does not stick, and Resend does re-check on its own.**
+> By 2026-12-02 the domain was back to `failed` with all four records
+> `failed` again — no verify call had been made in between (the only
+> ones in the run logs are 2026-11-26 and 2026-12-01), so Resend
+> re-polled by itself and found the records still missing. Treat
+> `pending` as "asked, waiting", not as "armed": a domain can sit at
+> `pending` for a while and still fall back to `failed`, so poll for
+> `status: verified` rather than assuming `pending` will become
+> `verified` on its own. After the human adds the four records, POST
+> the verify call and poll:
 >
 > ```sh
 > curl -s -X POST -H "Authorization: Bearer $RESEND_API_KEY" \
