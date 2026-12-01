@@ -80,8 +80,9 @@ environment (`vercel env ls production`).
 > **`pending` does not stick, and Resend does re-check on its own.**
 > By 2026-12-02 the domain was back to `failed` with all four records
 > `failed` again — no verify call had been made in between (the only
-> ones in the run logs are 2026-11-26 and 2026-12-01), so Resend
-> re-polled by itself and found the records still missing. Treat
+> agent-side calls on record up to 2026-12-02 were on 2026-11-26 and
+> 2026-12-01), so Resend re-polled by itself and found the records
+> still missing. Treat
 > `pending` as "asked, waiting", not as "armed": a domain can sit at
 > `pending` for a while and still fall back to `failed`, so poll for
 > `status: verified` rather than assuming `pending` will become
