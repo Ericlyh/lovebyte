@@ -55,6 +55,53 @@ routes — the five `/create/*` builders, `/settings`, `/purchases`,
 Without `.env.local` those routes are reported as `not measured`; the
 run summary says how many routes were measured.
 
+The throwaway user is a **real, confirmed** account in prod auth, so
+its deletion is crash-safe (OOP-8826 — see §2a). A run that was killed
+mid-sweep used to leave the account behind, invisibly: no gate output,
+no board trace. Two strays sat in prod auth from 2026-11-22 until
+2026-12-02.
+
+## 2a. The throwaway account is never left behind
+
+Three layers, in `scripts/a11y-audit.mjs` and
+`scripts/lib/audit-routes.mjs`:
+
+1. **The sweep runs inside a `try`/`finally`.** The `finally` closes
+   the browser and deletes the account, so an error thrown while the
+   routes are being measured still cleans up. (The FAIL path keeps its
+   own explicit cleanup call: `process.exit()` does not run `finally`
+   blocks.)
+2. **SIGTERM and SIGINT handlers** delete the account before the
+   process exits. SIGKILL cannot be caught — layer 3 is what covers it.
+3. **Every run first sweeps the stale accounts** — the
+   `audit-a11y-*@example.com` accounts more than 24 hours old — and
+   deletes them. That is the only thing that reaches an account left
+   behind by a SIGKILL.
+
+The DELETE is **reported, not swallowed**: the gate's output carries a
+line per deletion, and a failure to delete is an error line, not a
+silent hole.
+
+To sweep by hand (e.g. after a killed run):
+
+```bash
+node scripts/a11y-stale-users.mjs              # only accounts > 24h old
+MAX_AGE_HOURS=1 node scripts/a11y-stale-users.mjs
+```
+
+Exit code 0 = every stale account was deleted; 1 = one or more could
+not be deleted.
+
+After any firing, the count of leftover accounts is checkable:
+
+```bash
+curl -s "$URL/auth/v1/admin/users?page=1&per_page=1000" \
+  -H "apikey: $SECRET" -H "Authorization: Bearer $SECRET" \
+  | grep -c 'audit-a11y-'
+```
+
+It must read **0**.
+
 ## 2. Read the output
 
 The summary line is the number to quote:

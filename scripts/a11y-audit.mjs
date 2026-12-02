@@ -64,6 +64,26 @@
 // as NOT MEASURED — it counts in the skipped total, it never counts as
 // clean, and the run FAILS with a coverage gap, so "Measured 33 of 33"
 // means every route rendered the page it was supposed to.
+//
+// OOP-8826 — the throwaway audit user is a REAL, CONFIRMED account in
+// prod auth, and the cleanup of it used to be a straight-line statement
+// after the sweep. A run killed mid-sweep never reached it, so one
+// confirmed account survived every killed run, invisibly: no gate
+// output, no board trace. Two strays sat in prod auth from 2026-11-22
+// until 2026-12-02.
+//
+// The cleanup is now crash-safe, in three layers:
+//
+//   1. the sweep runs inside a try/finally, so an error thrown while
+//      it is measuring still deletes the account;
+//   2. a SIGTERM / SIGINT handler deletes it before the process exits
+//      (SIGKILL cannot be caught — see 3);
+//   3. every run first sweeps the accounts that outlived an EARLIER
+//      run — the `audit-a11y-*@example.com` accounts more than a day
+//      old — which is what covers the SIGKILL case.
+//
+// The DELETE is reported, not swallowed: a failed cleanup is a line in
+// the gate's output, not a silent hole.
 
 import AxeBuilder from '@axe-core/playwright';
 import {
@@ -72,7 +92,9 @@ import {
   launchBrowser,
   readEnvLocal,
   resolveRouteParams,
+  runPendingCleanups,
   signInAsAuditUser,
+  sweepStaleAuditUsers,
 } from './lib/audit-routes.mjs';
 import {
   expectationSelectors,
@@ -165,6 +187,42 @@ function isHeadingExcepted(label) {
 const env = readEnvLocal();
 const params = await resolveRouteParams({ base: BASE, env });
 const routes = expandRoutes(AUDIT_ROUTES, params);
+
+// OOP-8826 — every run first sweeps the throwaway accounts that
+// outlived an EARLIER run. A run killed with SIGKILL leaves no handler
+// to run and no finally block to reach, so its account survives; the
+// sweep is what deletes it. The accounts it deletes are more than a
+// day old, so it can never delete the user of a run that is happening
+// right now.
+const staleSweep = await sweepStaleAuditUsers({ env });
+if (staleSweep.stale) {
+  console.log(
+    `stale-user sweep: ${staleSweep.deleted} deleted, ${staleSweep.failed} failed ` +
+      `(of ${staleSweep.stale} audit account(s) older than 24h)`,
+  );
+}
+
+// OOP-8826 — the one call that deletes the throwaway account. It is
+// safe to call more than once: the registered cleanup is one-shot.
+const deleteThrowawayUser = async () => {
+  const failures = await runPendingCleanups();
+  for (const failure of failures) {
+    console.error(`a11y audit: the cleanup failed — ${failure}`);
+  }
+};
+
+// OOP-8826 — a run that is asked to stop (SIGTERM from a supervisor,
+// SIGINT from a terminal) must still delete its throwaway account.
+// SIGKILL cannot be caught, and the stale sweep above is what covers
+// it.
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, () => {
+    console.error(`\n${signal} received — deleting the throwaway audit user before exit.`);
+    runPendingCleanups()
+      .catch(() => {})
+      .finally(() => process.exit(signal === 'SIGINT' ? 130 : 143));
+  });
+}
 
 const browser = await launchBrowser();
 const context = await browser.newContext({
@@ -300,25 +358,32 @@ async function visitRoute(route) {
   }
 }
 
-for (const route of routes) {
-  const { path, label, auth } = route;
-  if (auth && !session) {
-    results.push({ label, path, skipped: 'no session' });
-    continue;
+// OOP-8826 — the sweep runs inside a try/finally, so an error thrown
+// while it is measuring still deletes the throwaway account. The
+// cleanup used to be a straight-line statement AFTER the loop, so a
+// run that died mid-sweep left a CONFIRMED account in prod auth with
+// no trace on the board and no trace in the gate's output.
+try {
+  for (const route of routes) {
+    const { path, label, auth } = route;
+    if (auth && !session) {
+      results.push({ label, path, skipped: 'no session' });
+      continue;
+    }
+    // OOP-8160 — a transport error is not a measurement, so the route is
+    // retried once before it is called a gap: ERR_NETWORK_CHANGED and
+    // friends are the network's fault, not the page's.
+    let result = await visitRoute(route);
+    if (result.error) {
+      console.log(`  (retrying ${label}: ${result.error})`);
+      result = await visitRoute(route);
+    }
+    results.push(result);
   }
-  // OOP-8160 — a transport error is not a measurement, so the route is
-  // retried once before it is called a gap: ERR_NETWORK_CHANGED and
-  // friends are the network's fault, not the page's.
-  let result = await visitRoute(route);
-  if (result.error) {
-    console.log(`  (retrying ${label}: ${result.error})`);
-    result = await visitRoute(route);
-  }
-  results.push(result);
+} finally {
+  await browser.close().catch(() => {});
+  await deleteThrowawayUser();
 }
-
-await browser.close();
-if (session) await session.cleanup();
 
 console.log('\n=== A11y Audit (axe-core) ===\n');
 console.log(`base=${BASE}`);
@@ -512,6 +577,10 @@ if (
       (coverageGaps.length ? `; not measured: ${coverageGaps.join(', ')}` : '') +
       (failedLoads.length ? `; failed to load: ${failedLoads.join(', ')}` : ''),
   );
+  // OOP-8826 — `process.exit()` does NOT run a finally block, so the
+  // FAIL path keeps its own explicit cleanup call. It is a no-op when
+  // the finally block already did the work.
+  await deleteThrowawayUser();
   process.exit(1);
 }
 

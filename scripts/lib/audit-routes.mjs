@@ -261,6 +261,149 @@ export function expandRoutes(routes, params) {
 }
 
 /**
+ * OOP-8826 — the throwaway audit accounts, and how they get deleted.
+ *
+ * Every firing creates a REAL, CONFIRMED account in prod auth. A run
+ * killed mid-sweep never reaches its cleanup call, so the account
+ * survives — invisibly: no gate output, no board trace. Two strays sat
+ * in prod auth from 2026-11-22 until 2026-12-02 for exactly that
+ * reason.
+ *
+ * Three mechanisms close the hole:
+ *
+ *   1. the cleanup is REGISTERED as soon as the account exists, so a
+ *      signal handler or a finally block can reach it;
+ *   2. a SIGTERM / SIGINT handler runs the registered cleanups;
+ *   3. a stale sweep deletes the accounts that outlived their run —
+ *      the only thing that covers SIGKILL, which no handler can.
+ */
+const pendingCleanups = new Set();
+let cleanupChain = Promise.resolve();
+
+/** Register a cleanup so a signal handler or a finally block can run it. */
+export function registerCleanup(fn) {
+  pendingCleanups.add(fn);
+  return fn;
+}
+
+/**
+ * Run every registered cleanup, once.
+ *
+ * The calls are SERIALISED on a chain, so a signal handler that fires
+ * while the finally block is already deleting the user WAITS for that
+ * delete instead of racing it — and exiting while the delete is in
+ * flight would leak the account it was meant to delete.
+ */
+export function runPendingCleanups() {
+  const fns = [...pendingCleanups];
+  pendingCleanups.clear();
+  cleanupChain = cleanupChain.then(async () => {
+    const failures = [];
+    for (const fn of fns) {
+      try {
+        await fn();
+      } catch (err) {
+        failures.push(err?.message ?? String(err));
+      }
+    }
+    return failures;
+  });
+  return cleanupChain;
+}
+
+/** The prefix of every throwaway account the audits create. */
+export const AUDIT_USER_EMAIL_PREFIX = 'audit-a11y-';
+
+/**
+ * List the auth users, one page at a time.
+ *
+ * GoTrue's admin endpoint answers `{users: [...]}`; a bare array is
+ * accepted too, because the shape is the one thing that has changed
+ * between GoTrue versions.
+ */
+async function* listAdminUsers({ supa, headers, fetchImpl, log }) {
+  const perPage = 200;
+  for (let page = 1; page <= 50; page += 1) {
+    const res = await fetchImpl(
+      `${supa}/auth/v1/admin/users?page=${page}&per_page=${perPage}`,
+      { headers },
+    );
+    if (res.status >= 300) {
+      log(`could not list the audit users — HTTP ${res.status}`);
+      return;
+    }
+    const body = await res.json().catch(() => null);
+    const users = Array.isArray(body) ? body : (body?.users ?? []);
+    for (const user of users) yield user;
+    if (users.length < perPage) return;
+  }
+}
+
+/**
+ * Delete the throwaway audit users that outlived their run.
+ *
+ * A SIGKILL leaves no handler to run and no finally block to reach, so
+ * the account survives in prod auth. This sweep is what closes that
+ * hole: it deletes every `audit-a11y-*@example.com` account older
+ * than `maxAgeMs`.
+ *
+ * The age floor is load-bearing — a run that is HAPPENING right now
+ * has a young account, and the sweep must not delete the user out from
+ * under it.
+ *
+ * @returns {Promise<{examined: number, stale: number, deleted: number, failed: number}>}
+ */
+export async function sweepStaleAuditUsers({
+  env,
+  maxAgeMs = 24 * 60 * 60 * 1000,
+  now = Date.now(),
+  fetchImpl = fetch,
+  log = console.log,
+} = {}) {
+  const supa = env?.NEXT_PUBLIC_SUPABASE_URL;
+  const secretKey = env?.SUPABASE_SECRET_KEY;
+  if (!supa || !secretKey) {
+    log('stale-user sweep skipped — no Supabase credentials');
+    return { examined: 0, stale: 0, deleted: 0, failed: 0, skipped: 'no credentials' };
+  }
+
+  const headers = { apikey: secretKey, Authorization: `Bearer ${secretKey}` };
+  const cutoff = now - maxAgeMs;
+  const stale = [];
+  let examined = 0;
+  for await (const user of listAdminUsers({ supa, headers, fetchImpl, log })) {
+    examined += 1;
+    const email = user?.email ?? '';
+    if (!email.startsWith(AUDIT_USER_EMAIL_PREFIX) || !email.endsWith('@example.com')) continue;
+    const createdAt = Date.parse(user?.created_at ?? '');
+    if (!Number.isFinite(createdAt) || createdAt >= cutoff) continue;
+    stale.push(user);
+  }
+
+  let deleted = 0;
+  let failed = 0;
+  for (const user of stale) {
+    try {
+      const res = await fetchImpl(`${supa}/auth/v1/admin/users/${user.id}`, {
+        method: 'DELETE',
+        headers,
+      });
+      if (res.status >= 300) {
+        failed += 1;
+        log(`could NOT delete the stale audit user ${user.email} — HTTP ${res.status}`);
+      } else {
+        deleted += 1;
+        log(`deleted the stale audit user ${user.email}`);
+      }
+    } catch (err) {
+      failed += 1;
+      log(`could NOT delete the stale audit user ${user.email} — ${err.message}`);
+    }
+  }
+  return { examined, stale: stale.length, deleted, failed };
+}
+
+/**
  * Create a throwaway user, sign in through the real /login form, and
  * hand back a cleanup that deletes the user again.
  *
@@ -271,6 +414,10 @@ export function expandRoutes(routes, params) {
  * Returns null when there are no credentials — a CI checkout has no
  * .env.local, and an unsigned audit is honest about what it could not
  * measure instead of measuring /login and calling it a builder.
+ *
+ * OOP-8826 — the returned cleanup is also REGISTERED (see
+ * `registerCleanup`), so a signal handler or a finally block can
+ * delete the account even when the caller never regains control.
  *
  * @returns {Promise<{cleanup: () => Promise<void>} | null>}
  */
@@ -297,17 +444,37 @@ export async function signInAsAuditUser({ page, base, env }) {
   }
   const userId = createdBody?.id;
 
+  // OOP-8826 — the DELETE is REPORTED, not swallowed. A leftover
+  // throwaway user is not worth failing the audit over, but it IS
+  // worth saying so: a bare `catch {}` hid the leak for a month, and
+  // the board saw nothing.
+  let cleaned = false;
   const cleanup = async () => {
-    if (!userId) return;
+    if (cleaned || !userId) return;
+    cleaned = true;
+    pendingCleanups.delete(cleanup);
     try {
-      await fetch(`${supa}/auth/v1/admin/users/${userId}`, {
+      const res = await fetch(`${supa}/auth/v1/admin/users/${userId}`, {
         method: 'DELETE',
         headers: { apikey: secretKey, Authorization: `Bearer ${secretKey}` },
       });
-    } catch {
-      // A leftover throwaway user is not worth failing the audit over.
+      if (res.status >= 300) {
+        console.error(
+          `a11y audit: could NOT delete the throwaway audit user ${email} — HTTP ${res.status}`,
+        );
+      } else {
+        console.log(`a11y audit: deleted the throwaway audit user ${email}`);
+      }
+    } catch (err) {
+      console.error(
+        `a11y audit: could NOT delete the throwaway audit user ${email} — ${err.message}`,
+      );
     }
   };
+  // Registered the MOMENT the account exists, not when the sign-in
+  // finishes: a run killed DURING the sign-in never returns to its
+  // caller, and the account would leak with nothing left to delete it.
+  registerCleanup(cleanup);
 
   try {
     await page.goto(`${base}/login`, { waitUntil: 'domcontentloaded' });
