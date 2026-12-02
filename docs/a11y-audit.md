@@ -61,7 +61,7 @@ The summary line is the number to quote:
 
 ```
 === Total: 0 critical + 0 serious, 5 incomplete ===
-=== Measured 33 of 33 routes (0 skipped) ===
+=== Measured 33 of 33 routes (0 skipped [0 no session, 0 rendered the wrong page], 0 failed to load) ===
 ```
 
 - `critical` / `serious` — measured failures. The gate fails on these.
@@ -69,7 +69,13 @@ The summary line is the number to quote:
   are the gradient, icon-only-control and hidden-input cases; the
   gradient class is covered by the static gate
   (`node scripts/check-contrast.mjs`, which also runs in `pnpm test`).
-- `not measured` — a gated route the audit could not sign in to see.
+- `not measured` — a COVERAGE gap: the route was visited but not
+  measured. Since OOP-8160 there are three reasons, and the summary
+  counts them separately — `no session` (the audit could not sign in),
+  `rendered the wrong page` (the route answered with a page other than
+  the one it was supposed to render), and `failed to load`. Any of the
+  three fails the run: a page that was not measured cannot be reported
+  as clean.
 
 ## 3. Triage
 
@@ -109,12 +115,20 @@ the command and its output.
 
 ## 4. Known exceptions
 
-`scripts/a11y-audit.mjs` → `KNOWN_EXCEPTIONS`. Today there is one
-entry: `html-has-lang` on the 404 document, tracked in OOP-6762 (the
-root layout lives in the `[locale]` segment, so a URL that matches no
-route never reaches a layout that owns `<html lang>`). The route is
-still measured — every other rule on it still fails the run — and the
-exception must be deleted when OOP-6762 is fixed.
+`scripts/a11y-audit.mjs` → `KNOWN_EXCEPTIONS`. It is **empty**. The one
+entry that was there — `html-has-lang` on the 404 document (OOP-6762) —
+is fixed: `src/app/global-not-found.tsx` owns the app-wide 404 document
+and carries `<html lang>` like every other page, and the entry was
+deleted with the fix. Add an entry only for a rule that is measured and
+not yet fixed, and delete it in the same commit as the fix.
+
+`KNOWN_HEADING_EXCEPTIONS` is a separate list of the four routes whose
+heading outline is broken and tracked by **OOP-6766**: `builder-quiz`,
+`builder-code`, `recipient-open` and `create-finish`. They are still
+MEASURED — the outline is printed with the rest of the route's results
+— they just do not fail the run until they are fixed. The `create-finish`
+entry is a side effect of the audit resolving a gift id the throwaway
+audit user does not own, so that route renders the typed 404.
 
 ## 5. Related gates
 
