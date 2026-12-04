@@ -222,6 +222,15 @@ Skip anything triage marked `already-tracked` — it is not a gap you
 can close this firing. Exactly **one** gap per firing. The loop is a
 loop, not a batch.
 
+An `already-tracked` gap is still worth checking, though: it is a
+statement that the gap is being *worked on*, not that the thing it
+describes is right. When the tracker claims a gap whose fix is a
+human paste (the Resend DNS records), verify that the paste set the
+human is holding is the live one — a stale copy of a long base64
+value looks correct and is not. `node scripts/resend-dns-paste.mjs
+--check <file>` compares any copy against Resend's live records and
+names the character offset of a difference.
+
 `lighthouse-unmeasurable` is not in that list. It says the perf
 dimension of that run could not be measured — a statement about the
 instrument, not a defect in the site — so the loop records the run's
