@@ -66,6 +66,26 @@ environment (`vercel env ls production`).
 > | TXT | `outbound` | `v=spf1 include:amazonses.com ~all` |
 > | CNAME | `routbound` | `send.forge.rmta.net` |
 >
+> **Do NOT retype these values — regenerate them.** The DKIM value is a
+> 218-character base64 blob, and a copy that is even ONE character off is
+> a *different RSA public key*: it still base64-decodes, the registrar
+> still accepts it, and Resend still never verifies it, so the domain
+> stays `failed` for ever with nothing to explain why. That is not
+> hypothetical — the 2026-11-30 board card for this step carried a typo
+> in exactly that blob (`SJm` where the live key reads `SJk`), which
+> would have pasted successfully and verified never.
+>
+> Print the live set, or check any copy of it against the live set:
+>
+> ```sh
+> node scripts/resend-dns-paste.mjs --print
+> node scripts/resend-dns-paste.mjs --check docs/launch-checklist.md
+> ```
+>
+> `--check` fails (exit 1) on a value that differs from Resend's live
+> record, naming the character offset — that is the check to run before
+> trusting any paste set you did not generate yourself.
+>
 > Then set `RESEND_FROM="Lovorithm <hello@lovebyte.app>"` in the Vercel
 > production env and redeploy. Until then the readiness gate reports
 > `gap:resend-domain-unverified` — see the OOP-8355 note under §1.1.
