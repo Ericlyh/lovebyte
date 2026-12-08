@@ -3,6 +3,7 @@
 import { useActionState, useState } from 'react';
 import Link from 'next/link';
 import { useTranslations } from 'next-intl';
+import { HANDLE_DOMAIN } from '@/lib/brand';
 import {
   signUpAction,
   type AuthActionResult,
@@ -126,7 +127,7 @@ export function SignupForm() {
               : undefined
           }
         />
-        <HandleStatus state={handleState} emptyHint={t('handleHint')} t={tHandle} />
+        <HandleStatus state={handleState} emptyHint={t('handleHint', { domain: HANDLE_DOMAIN })} t={tHandle} />
       </label>
 
       <label className="lb-field">

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, useTransition } from 'react';
 import Image from 'next/image';
 import { useTranslations } from 'next-intl';
 import { useRouter } from 'next/navigation';
+import { HANDLE_DOMAIN } from '@/lib/brand';
 import {
   upsertProfileAction,
   type UpsertProfileResult,
@@ -209,7 +210,7 @@ export function OnboardingForm({
               : undefined
           }
         />
-        <small className="lb-field__hint">{t('handle.hint')}</small>
+        <small className="lb-field__hint">{t('handle.hint', { domain: HANDLE_DOMAIN })}</small>
         <HandleStatus state={handleState} />
       </label>
 

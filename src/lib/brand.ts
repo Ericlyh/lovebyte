@@ -70,3 +70,19 @@ export const BRAND = {
   /** Canonical production URL — used by lh-prod audit script + share-link emails. */
   PRODUCTION_URL: 'https://lovorithm.vercel.app',
 } as const;
+
+/**
+ * Host that serves a handle page — `BRAND.PRODUCTION_URL`'s host.
+ *
+ * The handle hint ("Your URL will be {domain}/u/<handle>") must name the
+ * host that actually answers, which is the same host `sitemap.ts` emits
+ * for `/u/<handle>` — so both derive from `BRAND.PRODUCTION_URL` and
+ * cannot drift apart.
+ *
+ * This is deliberately NOT `BRAND.DOMAIN`: that one is the domain this
+ * product will own once it is acquired (OOP-6163), and it does not
+ * resolve yet, so promising it today would be a promise we cannot keep.
+ * When the domain lands, `PRODUCTION_URL` moves to it and the hint
+ * follows with it.
+ */
+export const HANDLE_DOMAIN = new URL(BRAND.PRODUCTION_URL).host;
